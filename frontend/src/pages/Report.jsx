@@ -115,7 +115,7 @@ export default function Report() {
   const { data: report, isLoading, error, refetch } = useQuery({
     queryKey:       ['report', name],
     queryFn:        () => api.getReport(name),
-    refetchInterval: (data) => (!data ? 8000 : false),
+    refetchInterval: (query) => (!query.state.data ? 8000 : false),
   })
 
   if (isLoading) return (
@@ -128,9 +128,28 @@ export default function Report() {
   )
 
   if (error || !report) return (
-   // Agent ran but found nothing to analyze (blog + GitHub both empty) —
-  // distinct from "never analyzed": this report exists but has no signals.
-   if (report.error) return (
+    <div className="min-h-screen bg-w-bg flex items-center justify-center">
+      <div className="text-center max-w-md px-6">
+        <AlertTriangle size={36} className="text-w-yellow mx-auto mb-4" />
+        <p className="font-medium text-w-text mb-1">No report yet</p>
+        <p className="text-w-muted text-sm mb-6">
+          {error ? error.message : `There is no finished report for ${name}.`}
+        </p>
+        <button
+          onClick={() => nav('/')}
+          className="text-w-blue text-sm hover:underline"
+        >
+          ← All companies
+        </button>
+      </div>
+    </div>
+  )
+
+  const hasSignals = [report.tech_signals, report.hiring_signals, report.product_signals]
+    .some(list => list?.length > 0)
+
+  // The agent ran but produced nothing to show
+  if (report.error && !hasSignals) return (
     <div className="min-h-screen bg-w-bg flex items-center justify-center">
       <div className="text-center max-w-md px-6">
         <AlertTriangle size={36} className="text-w-red mx-auto mb-4" />
@@ -148,7 +167,8 @@ export default function Report() {
             ← All companies
           </button>
           <button
-            onClick={() => api.triggerAnalysis(name, true).then(() => refetch())}
+            onClick={() => api.triggerAnalysis(name, true)
+              .then(job => nav(`/live/${encodeURIComponent(name)}/${job.job_id}`))}
             className="text-w-blue text-sm hover:underline"
           >
             Retry analysis
@@ -156,10 +176,8 @@ export default function Report() {
         </div>
       </div>
     </div>
-   )
-  
   )
- 
+
   const tabCount = (key) => report[key]?.length ?? 0
 
   return (
@@ -340,4 +358,4 @@ export default function Report() {
       </div>
     </div>
   )
-}
+} 

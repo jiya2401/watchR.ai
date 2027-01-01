@@ -1,182 +1,178 @@
 # watchR.ai — Phase by Phase Build Guide
 ### Start it
 ```bash
-# 1. Edit .env — paste your Gemini API key on line 2
+# 1. Edit .env — paste your Gemini API key
 # 2. Run:
 docker compose up --build
 ```
 
-### Demo test — MUST pass before Phase 1
+### Test — must pass before Phase 1
 ```bash
 curl http://localhost:8000/health
 # Expected: {"status":"ok","mongo":"ok","redis":"ok","service":"watchr-api"}
-
-curl http://localhost:8000/
-# Expected: {"name":"WatchR API","description":"..."}
 ```
-
-### What to show people at Phase 0
-"I have a full production-grade backend running — FastAPI, MongoDB, Redis,
-and a Celery worker — all wired together with Docker. This is the same stack
-companies like Razorpay use in production."
+✅ **Verified working.**
 
 ---
 
-## ◉ PHASE 1 — Scrapers Working
-**Time:** 1-2 days  
-**What works:** Blog scraper finds and reads engineering blogs.
-GitHub scraper fetches repos, commits, languages.
-Data saved to MongoDB.
+## ◉ PHASE 1 — Scrapers
+**Status: 🟡 Partially working — GitHub confirmed, blog scraping unreliable per-site.**
 
-### Test the scrapers directly
+### What's actually confirmed
+GitHub scraper, tested against Zomato:
+- Correctly auto-detected the GitHub org
+- Pulled 30 repos, 23 recent commits, 15 languages
+- Ran cleanly with no errors
+
+Blog scraper, tested against the same run:
+- Playwright launches correctly (fixed a missing-system-library crash via
+  `--with-deps` in the Dockerfile)
+- Returned **0 articles** for Zomato's engineering blog despite launching
+  successfully — the page's actual HTML structure didn't match the
+  scraper's selectors
+- This is a known, open limitation — see `trafilatura` swap planned below
+
+### Test it yourself
 ```bash
-# POST to trigger scrape (uses Celery background task)
-curl -X POST "http://localhost:8000/api/analyze/Razorpay"
-# Returns: {"job_id":"...","company":"Razorpay","ws_url":"..."}
-
-# Check status
-curl "http://localhost:8000/api/analyze/Razorpay/status"
-# Watch: step_log fills up as scraper runs
+curl -X POST "http://localhost:8000/api/analyze/{company}"
+curl "http://localhost:8000/api/analyze/{company}/status"
+# Watch step_log — articles_scraped may legitimately stay 0
+# depending on the target site's structure
 ```
 
-### Demo test
-```bash
-# After 3-5 minutes, check MongoDB has data
-# Open: http://localhost:8000/docs
-# Try: GET /api/analyze/Razorpay/status
-# You should see articles_scraped > 0
-```
-
-### What to show people at Phase 1
-"The agent autonomously found Razorpay's engineering blog at engineering.razorpay.com,
-read 12 articles, and fetched their GitHub — 47 repos, Python/Go/Kotlin as primary
-languages, topics: payments, fintech, ml. All without me writing a single URL."
+### Planned fix
+Swap hand-written CSS selectors for `trafilatura` (content-extraction
+library) to handle a wider range of site structures reliably, instead of
+depending on a fixed selector list per company.
 
 ---
 
-## ◉ PHASE 2 — RAG Pipeline Working
-**Time:** 1 day  
-**What works:** Scraped text is chunked, embedded with Gemini,
-and stored in ChromaDB. You can semantically search the collected knowledge.
+## ◉ PHASE 2 — RAG Pipeline
+**Status: 🟡 Working, but not yet demonstrated on a full real report.**
 
-### Test retrieval
+### What's actually confirmed
+- Original setup used `text-embedding-004`, which Google deprecated
+  Jan 14, 2026 — every embedding call failed with a `NotFound` error
+  until this was caught and fixed
+- Fixed by switching to `gemini-embedding-001` (3072-dim, up from 768)
+- Also fixed a real bug in the dedup hash: it was hashing only the first
+  60 characters of each chunk, which could cause hash collisions or miss
+  genuinely updated content — now hashes the full chunk
+
+### Not yet confirmed
+A full run producing real embedded chunks and a populated ChromaDB
+collection hasn't been observed end-to-end yet with the corrected model —
+the last tested run failed at the analysis step before reaching a
+confirmed "chunks stored" log line. Re-test and confirm before demoing
+this phase.
+
 ```bash
-# After Phase 1 scrape is done, test retrieval via API docs
-# Open: http://localhost:8000/docs
-# (No direct retrieval endpoint in API — it's internal)
-# Instead, check ChromaDB has data by watching logs:
 docker compose logs worker | grep "Stored"
-# Should show: "Stored 34 chunks for Razorpay [blog]"
+# Should show something like: "Stored N chunks for {company} [blog]"
+# — confirm this actually appears before claiming Phase 2 works end-to-end
 ```
-
-### What to show people at Phase 2
-"Every article is broken into 350-word chunks, embedded with Gemini's
-text-embedding-004 model into 768-dimensional vectors, and stored in ChromaDB.
-When the agent analyzes tech stack, it semantically searches these vectors —
-not keyword search. That's why it can connect 'we use Flink for streaming'
-in one article to 'real-time decisioning' in another."
 
 ---
 
-## ◉ PHASE 3 — Agent Working (Terminal demo)
-**Time:** 2-3 days  
-**What works:** Full LangGraph pipeline runs.
-6 nodes execute: trigger → await → analyze_tech → analyze_hiring → analyze_product → synthesize.
-Report saved to MongoDB.
+## ◉ PHASE 3 — Agent (LangGraph, full pipeline)
+**Status: 🟡 Graph runs end-to-end, but full success not yet confirmed after latest fix.**
 
-### Trigger and watch in terminal
+### What's actually confirmed
+- The full LangGraph flow (`trigger_scrape → await_scrape → analyze_tech
+  → analyze_hiring → analyze_product → synthesize`) executed all 6 steps
+  in one real run
+- That run's `analyze_tech` step failed with a `NotFound` error — traced
+  to using dated preview model snapshots
+  (`gemini-2.5-flash-preview-05-20`, `gemini-2.5-pro-preview-05-06`)
+  that Google had since retired
+- Fixed by switching to the stable model names (`gemini-2.5-flash`,
+  `gemini-2.5-pro`)
+
+### Not yet confirmed
+A complete, successful run producing a real report with populated
+`tech_signals`, `hiring_signals`, `product_signals`, and
+`executive_summary` has not been observed yet after this fix. Re-run
+and verify before treating this phase as done.
+
 ```bash
-# Terminal 1 — watch worker logs (this is the agent thinking)
-docker compose logs -f worker
-
-# Terminal 2 — trigger analysis
-curl -X POST "http://localhost:8000/api/analyze/Razorpay"
-# Copy the job_id from response
-
-# Terminal 3 — poll status
-watch -n 3 'curl -s "http://localhost:8000/api/analyze/Razorpay/status" | python3 -m json.tool'
+curl -X POST "http://localhost:8000/api/analyze/{company}"
+curl "http://localhost:8000/api/analyze/{company}/status"
+curl "http://localhost:8000/api/analyze/{company}/report"
 ```
 
-### See the report (JSON)
-```bash
-curl "http://localhost:8000/api/analyze/Razorpay/report" | python3 -m json.tool
-# Should show: tech_signals, hiring_signals, product_signals, executive_summary
-```
-
-### What to show people at Phase 3
-This is the main demo. Show them the terminal logs. Point to each step:
-- "It's triggering the scraper Celery task..."
-- "It's polling every 20 seconds until scraping is done..."
-- "It's retrieving relevant chunks from ChromaDB and calling Gemini Flash..."
-- "Final synthesis uses Gemini Pro — the expensive model — only once..."
-"This is a stateful AI agent. Not a chatbot. It makes decisions, uses tools,
-waits for async jobs, and writes a report — all autonomously."
+### Known related bug (open issue)
+If both blog and GitHub scraping return nothing, the graph currently
+still runs all 4 analysis nodes against empty context — wasting API
+calls and producing a blank/zeroed report with no explanation. A fix is
+in progress: a data-sufficiency check after `await_scrape` that routes
+to a lightweight "insufficient data" node instead.
 
 ---
 
-## ◉ PHASE 4 — Frontend Working (Full demo)
-**Time:** 1 day  
-**What works:** Complete React UI. Home page, live agent stream, report page.
+## ◉ PHASE 4 — Frontend
+**Status: ⏳ Scaffolded, not yet verified running against the live backend.**
 
-### Start frontend
+Three pages exist in `frontend/src/pages/`: Home, LiveAgent, Report —
+all with real implemented UI (search, live step stream, tabbed report
+view). None of this has been run and clicked through end-to-end against
+the actual backend yet.
+
 ```bash
 cd frontend
 npm install
 npm run dev
-# Open: http://localhost:5173
+# Open http://localhost:5173 — this has not yet been tested this session
 ```
 
-### Demo flow
-1. Open `http://localhost:5173`
-2. Type "Zepto" in search box
-3. Click Analyze
-4. Watch the live agent stream page — terminal logs appear in real time
-5. When complete, full intelligence report loads automatically
-
-### What to show people at Phase 4
-Switch to the LiveAgent page and let them watch it run.
-Point to the pipeline on the left — each step lights up as the agent completes it.
-Point to the terminal log on the right — "you're watching the agent think in real time."
-When the report loads, walk through all 4 tabs.
+**Before claiming this phase works:** actually run it, trigger an
+analysis through the UI, and confirm the LiveAgent and Report pages
+render real data from the backend correctly.
 
 ---
 
-## ◉ PHASE 5 — Production Ready
-**Time:** 1 day  
-**What works:** Deployed on Railway (backend) + Vercel (frontend).
-Live URL you can share with anyone.
+## ◉ PHASE 5 — Production Deployment
+**Status: 🚧 Not started. Plan only, nothing deployed.**
 
-### Deploy backend to Railway
+No backend or frontend has been deployed anywhere. Everything runs
+locally via Docker Compose. The plan below (Railway + Vercel) is a
+future step, not current state.
+
 ```bash
+# Backend → Railway (planned)
 # 1. railway.app → New Project → Deploy from GitHub
 # 2. Add environment variables from .env
 # 3. Add Redis and MongoDB plugins
-# 4. Set start command: uvicorn app.main:app --host 0.0.0.0 --port $PORT
-```
+# 4. Start command: uvicorn app.main:app --host 0.0.0.0 --port $PORT
 
-### Deploy frontend to Vercel
-```bash
+# Frontend → Vercel (planned)
 # 1. vercel.com → New Project → Import GitHub repo
-# 2. Set root directory: frontend
-# 3. Add env var: VITE_API_URL=https://your-railway-url.railway.app
-# 4. Update vite.config.js proxy to point to Railway URL
+# 2. Root directory: frontend
+# 3. Env var: VITE_API_URL=https://your-railway-url.railway.app
 ```
-
-### What to show people at Phase 5
-Share the live URL. Let them type any Indian startup.
-"This is fully deployed. Anyone can use it. Built entirely on free APIs."
 
 ---
 
-## COST TRACKER
+## Known Open Issues (tracked on GitHub)
 
-| Phase | API calls | Approx cost | 
-|-------|-----------|-------------|
-| Phase 0 | 0 | ₹0 |
-| Phase 1 (per company) | ~30 GitHub API calls | ₹0 |
-| Phase 2 (per company) | ~50 embedding calls | ₹0 (free tier) |
-| Phase 3 (per company) | ~6 Flash + 1 Pro | ₹0 (free tier) |
-| **Total per analysis** | | **₹0** |
+- **#4** `enhancement` Multi-company comparison — analyze two startups side by side
+- **#6** `bug` Agent runs all analysis nodes even when scraping returns zero data
+- Blog scraper reliability across arbitrary sites (not yet a filed issue —
+  file one if tracking this formally)
 
-Free tier limits: 250 Flash req/day, 50 Pro req/day.
-You can run ~8-10 full company analyses per day for free.
+---
+
+## Cost
+
+Built entirely on a single free Gemini API key — no billing enabled at
+any point.
+
+| Resource | Free limit |
+|---|---|
+| Gemini Flash | 250 req/day |
+| Gemini Pro | 50 req/day |
+| Gemini Embeddings | 1500 req/min |
+| GitHub API | 5000 req/hr |
+
+"Gemini Pro" refers to the model name used for final synthesis, not a
+paid subscription tier — it's called with the same free key at a lower
+daily limit than Flash.
